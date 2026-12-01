@@ -299,6 +299,11 @@ static void diag_write(void)
     DWORD wr; WriteFile(hf, buf, (DWORD)s_len(buf), &wr, NULL); CloseHandle(hf);
 }
 
+/* fld [weaponfov]; sub esp,8C; fmul [deg2rad]; push esi; mov esi,ecx; push edi; fld st0; fld [esi+44]
+   The camera's second FOV (used for the first-person weapon when post effects are on), default 67.5 */
+static const BYTE PAT_WFOV[]  = { 0xD9,0x05,0,0,0,0, 0x81,0xEC,0x8C,0x00,0x00,0x00, 0xD8,0x0D,0,0,0,0, 0x56, 0x8B,0xF1, 0x57, 0xD9,0xC0, 0xD9,0x46,0x44 };
+static const char PAT_WFOV_M[] = "xx????xxxxxxxx????xxxxxxxxx";
+
 /* ------------------------------------------------------------------- config */
 static double ini_float(const char *ini, const char *key, double def)
 {
@@ -318,7 +323,7 @@ static DWORD WINAPI worker(void *unused)
     s_cpy(h4,  g_dir); s_cat(h4,  "h4.ini");
 
     g_t0 = GetTickCount();
-    log_line("HitmanFOVFix v1.0 - first-person + inventory FOV fix for Hitman: Blood Money");
+    log_line("HitmanFOVFix v1.1 - first-person, weapon + inventory FOV fix for Hitman: Blood Money");
 
     if (!GetPrivateProfileIntA("FOV", "Enabled", 1, ini)) { log_line("Disabled in HitmanFOVFix.ini, nothing changed."); log_flush(); return 0; }
 
@@ -370,6 +375,26 @@ static DWORD WINAPI worker(void *unused)
         }
     } else log_line("First person: code pattern NOT found - first-person FOV unchanged");
 
+
+
+    /* ---- first-person weapon FOV (camera's second FOV, used with post effects on). 0 = match first person, -1 = leave alone */
+    double wfov = ini_float(ini, "WeaponFOV", 0);
+    if (wfov > -0.5) {
+        double wtarget = clampd(wfov > 0.001 ? wfov : fp_target, 20.0, 170.0);
+        BYTE *wc = scan(PAT_WFOV, PAT_WFOV_M);
+        if (wc) {
+            float *wv = *(float **)(wc + 2);
+            MEMORY_BASIC_INFORMATION mbi;
+            line[0] = 0; s_cat(line, "Weapon FOV: code at "); s_cat_uint(line, (unsigned)wc, 16); s_cat(line, ", value at "); s_cat_uint(line, (unsigned)wv, 16); log_line(line);
+            if (!in_image(wv) || !VirtualQuery(wv, &mbi, sizeof(mbi)) || mbi.State != 0x1000 || *wv < 67.49f || *wv > 67.51f) log_line("  unexpected address or value - skipped");
+            else {
+                DWORD old;
+                if (VirtualProtect(wv, 4, 0x04, &old)) { *wv = (float)wtarget; VirtualProtect(wv, 4, old, &old);
+                    line[0] = 0; s_cat(line, "  67.50 -> "); s_cat_float(line, wtarget); s_cat(line, "  applied (only used with post effects on)"); log_line(line); }
+                else log_line("  could not write - skipped");
+            }
+        } else log_line("Weapon FOV: code pattern NOT found - unchanged");
+    } else log_line("Weapon FOV: WeaponFOV = -1 - left unchanged");
 
     /* ---- inventory: swap the FOV the inventory menu passes to SetFOV (its own code is left untouched) */
     int debug = (int)GetPrivateProfileIntA("FOV", "DebugLog", 0, ini);
